@@ -14,282 +14,39 @@ var ti=(n=>(n[n.NONE=0]="NONE",n[n.GZIP=1]="GZIP",n[n.BROTLI=2]="BROTLI",n))(ti|
 var wr=class extends m{constructor(){super("youtube.ump.encrypted.OnesieInnertubeResponse",[{no:4,name:"contents",kind:"message",repeat:1,T:()=>Z}])}create(e){let t=globalThis.Object.create(this.messagePrototype);return t.contents=[],e!==void 0&&y(this,t,e),t}internalBinaryRead(e,t,n,i){let r=i??this.create(),c=e.pos+t;for(;e.pos<c;){let[o,s]=e.tag();switch(o){case 4:r.contents.push(Z.internalBinaryRead(e,e.uint32(),n));break;default:let a=n.readUnknownField;if(a==="throw")throw new globalThis.Error(`Unknown field ${o} (wire type ${s}) for ${this.typeName}`);let u=e.skip(s);a!==!1&&(a===!0?d.onRead:a)(this.typeName,r,o,s,u)}}return r}internalBinaryWrite(e,t,n){for(let r=0;r<e.contents.length;r++)Z.internalBinaryWrite(e.contents[r],t.tag(4,f.LengthDelimited).fork(),n).join();let i=n.writeUnknownFields;return i!==!1&&(i==!0?d.onWrite:i)(this.typeName,e,t),t}},Wi=new wr;
 
 // 2
-function clearAdData(data) {
-  data.adPlacements?.length && (data.adPlacements.length = 0);
-  data.adSlots?.length && (data.adSlots.length = 0);
-  delete data?.playbackTracking?.pageadViewthroughconversion;
-}
-
-function unlockPipAndBg(data) {
-  let status = data.playabilityStatus;
-  status.pictureInPictureRender = me.create({ pictureInPictureAbility: { active: !0, f4: 0, f6: 0, f8: 1 } });
-  status.backgroundPlayerRender = ge.create({ backgroundAbility: { active: !0 } });
-}
-
-function findByKey(root, keyName, onMatch) {
-  let stack = root != null && typeof root == "object" ? [root] : [];
-  while (stack.length) {
-    let node = stack.pop();
-    for (let k of Object.keys(node)) {
-      if (k === keyName && onMatch(node)) return;
-      node[k] != null && typeof node[k] == "object" && stack.push(node[k]);
-    }
-  }
-}
-
-function cleanPlayer(data) {
-  clearAdData(data);
-  unlockPipAndBg(data);
-}
-
-function hasPagead(bytes) {
-  if (bytes.length < 1e3) return !1;
-  let pat = [112, 97, 103, 101, 97, 100], len = bytes.length, pLen = pat.length, shift = new Int32Array(256).fill(pLen + 1);
-  for (let i = 0; i < pLen; i++) shift[pat[i]] = pLen - i;
-  for (let idx = 0; idx <= len - pLen; idx += shift[bytes[idx + pLen]] || pLen + 1) {
-    if (bytes[idx] === pat[0] && bytes[idx + 1] === pat[1] && bytes[idx + 2] === pat[2] && bytes[idx + 3] === pat[3] && bytes[idx + 4] === pat[4] && bytes[idx + 5] === pat[5]) return !0;
-  }
-  return !1;
-}
-
-function hasVideoAd(content) {
-  return content ? d.list(content)?.some(item => hasPagead(item.data)) ?? !1 : !1;
-}
-
-function checkAdByNo(item, cache) {
-  let no = item.no;
-  if (cache.whiteNo.includes(no)) return !1;
-  if (cache.blackNo.includes(no)) return !0;
-  let isAd = hasPagead(item.data);
-  isAd ? cache.blackNo.push(no) : cache.whiteNo.push(no);
-  cache.dirty = !0;
-  return isAd;
-}
-
-function checkAdByRender(item, cache) {
-  let isAd = !1;
-  findByKey(item, "renderInfo", node => {
-    let eml = node.renderInfo?.layoutRender?.eml?.split("|")?.[0] ?? "";
-    if (cache.whiteEml.includes(eml)) isAd = !1;
-    else if (cache.blackEml.includes(eml) || /shorts(?!_pivot_item)/.test(eml)) isAd = !0;
-    else {
-      let vidContent = node?.videoInfo?.videoContext?.videoContent;
-      if (vidContent) {
-        isAd = hasVideoAd(vidContent);
-        isAd ? cache.blackEml.push(eml) : cache.whiteEml.push(eml);
-        cache.dirty = !0;
-      }
-    }
-    return !0;
-  });
-  return isAd;
-}
-
-function isAdItem(item, cache) {
-  let first = d.list(item)[0];
-  return first ? checkAdByNo(first, cache) : checkAdByRender(item, cache);
-}
-
-function filterRichItems(root, cache) {
-  let changed = !1;
-  findByKey(root, "richItemContents", node => {
-    let list = node.richItemContents;
-    if (!Array.isArray(list)) return !1;
-    for (let i = list.length - 1; i >= 0; i--) isAdItem(list[i], cache) && (list.splice(i, 1), changed = !0);
-  });
-  return changed;
-}
-
-function onFeed(msg, { state }) {
-  return { bodyChanged: filterRichItems(msg, state.adCache), stateChanged: state.adCache.dirty };
-}
-
-function onPlayer(msg) {
-  cleanPlayer(msg);
-  return { bodyChanged: !0, stateChanged: !1 };
-}
-
-function filterAdReels(msg) {
-  let changed = !1, len = msg.entries?.length ?? 0;
-  for (let i = len - 1; i >= 0; i--) {
-    msg.entries[i].command?.reelWatchEndpoint?.adClientParams?.isAd && (msg.entries.splice(i, 1), changed = !0);
-  }
-  return { bodyChanged: changed, stateChanged: !1 };
-}
-
-function filterGuide(msg, { params }) {
-  let hidden = ["SPunlimited"];
-  params.Upload === !0 && hidden.push("FEuploads");
-  params.Shorts === !0 && hidden.push("FEshorts");
-  let changed = !1;
-  findByKey(msg, "rendererItems", node => {
-    for (let i = node.rendererItems.length - 1; i >= 0; i--) {
-      let browseId = node.rendererItems[i]?.iconRender?.browseId ?? node.rendererItems[i]?.labelRender?.browseId;
-      browseId && hidden.includes(browseId) && (node.rendererItems.splice(i, 1), changed = !0);
-    }
-  });
-  return { bodyChanged: changed, stateChanged: !1 };
-}
-
-function injectSettings(msg) {
-  findByKey(msg.settingItems, "categoryId", item => {
-    item.categoryId === 10135 && item.subSettings.push(Re.create({
-      settingBooleanRenderer: {
-        itemId: 0,
-        enableServiceEndpoint: { setClientSettingEndpoint: { settingData: { clientSettingEnum: { item: 151 }, boolValue: !0 } } },
-        disableServiceEndpoint: { setClientSettingEndpoint: { settingData: { clientSettingEnum: { item: 151 }, boolValue: !1 } } }
-      }
-    }));
-  });
-  msg.settingItems.push(_.create({
-    backgroundPlayBackSettingRenderer: { backgroundPlayback: !0, download: !0, downloadQualitySelection: !0, smartDownload: !0, icon: { iconType: 1093 } }
-  }));
-  return { bodyChanged: !0, stateChanged: !1 };
-}
-
-function onWatch(msg, { state }) {
-  for (let item of msg.contents) {
-    item.player && cleanPlayer(item.player);
-    item.next && filterRichItems(item.next, state.adCache);
-  }
-  return { bodyChanged: msg.contents.length > 0, stateChanged: state.adCache.dirty };
-}
-
-function onNoop() {
-  return { bodyChanged: !1, stateChanged: !1 };
-}
-
-var routes = [
-  { path: "browse", msgType: qr, handler: onFeed },
-  { path: "next", msgType: re, handler: onFeed },
-  { path: "player", msgType: oe, handler: onPlayer },
-  { path: "search", msgType: Yr, handler: onFeed },
-  { path: "reel_watch_sequence", msgType: zr, handler: filterAdReels },
-  { path: "guide", msgType: Zr, handler: filterGuide },
-  { path: "get_setting", msgType: Qr, handler: injectSettings },
-  { path: "get_watch", msgType: ei, handler: onWatch }
-];
-
-function handleRoute(ctx) {
-  let route = routes.find(item => ctx.url?.includes(item.path));
-  if (!route) return null;
-  if (ctx.bodyBytes == null) return { action: "exit", state: ctx.state, changed: !1 };
-  let msg = route.msgType.fromBinary(ctx.bodyBytes);
-  let { bodyChanged, stateChanged } = route.handler(msg, { params: ctx.params, state: ctx.state });
-  return { action: bodyChanged ? "body" : "exit", bodyBytes: bodyChanged ? route.msgType.toBinary(msg) : void 0, state: ctx.state, changed: stateChanged };
-}
-
-var uc = g(h(), 1);
-var rc = g(h(), 1);
-
-function getPlatform() {
-  if (typeof $loon < "u") return "Loon";
-  if ((typeof $environment < "u" && $environment && ($environment["egern-version"] !== void 0 || $environment["egern-build"] !== void 0)) || typeof globalThis.__egern_ctx__ !== "undefined" || typeof $persistentStore < "u") return "Egern";
-  return null;
-}
-
-var BaseCtx = class {
-  name;
-  className;
-  request;
-  response;
-  constructor(name, cls) { this.name = name ?? ""; this.className = cls ?? ""; this.init(); }
-  static getInstance(name, cls) {
-    let plat = getPlatform();
-    if (!plat || !BaseCtx.classNames[plat]) return null;
-    return BaseCtx.instances[plat] || (BaseCtx.instances[plat] = BaseCtx.classNames[plat](name, plat, cls)), BaseCtx.instances[plat];
-  }
-  createProxy(target) { return new Proxy(target, { get: this.getFn, set: this.setFn }); }
-  getFn(target, prop, recv) { return target[prop]; }
-  setFn(target, prop, val, recv) { target[prop] = val; return !0; }
-  getJSON(key, def = {}) { let raw = this.getVal(key); return raw ? JSON.parse(raw) : def; }
-  setJSON(val, key) { this.setVal(JSON.stringify(val, null, 2), key); }
-  msg(title = this.name, sub = "", body = "", url) {}
-  exit() { $done({}); }
-  reject() { $done(); }
-};
-
-var Ctx = BaseCtx;
-pe(Ctx, "instances", {});
-pe(Ctx, "classNames", {
-  Egern: (name, plat, cls) => new StoreCtx(name, plat, cls),
-  Loon: (name, plat, cls) => new LoonCtx(name, plat, cls)
-});
-
-var WebCtx = class extends Ctx {
-  getFn(target, prop, recv) { return super.getFn(target, WebCtx.clientAdapter[prop] || prop, recv); }
-  setFn(target, prop, val, recv) { return super.setFn(target, WebCtx.clientAdapter[prop] || prop, val, recv); }
-  init() { try { this.request = this.createProxy($request); this.response = this.createProxy($response); } catch (err) {} }
-  getVal(key) { return $persistentStore.read(key); }
-  setVal(val, key) { $persistentStore.write(val, key); }
-  msg(title = this.name, sub = "", body = "", url) { $notification.post(title, sub, body, url ? { action: { "open-url": url } } : {}); }
-  async fetch(opt) {
-    return await new Promise((resolve, reject) => {
-      let { method, body, bodyBytes, ...rest } = opt, payload = bodyBytes ?? body, isBin = payload instanceof Uint8Array;
-      $httpClient[method.toLowerCase()]({ ...rest, body: payload, "binary-mode": isBin }, (err, resp, data) => {
-        if (err) return reject(err);
-        resolve({ status: resp.status ?? resp.statusCode, headers: resp.headers, [isBin ? "bodyBytes" : "body"]: data });
-      });
-    });
-  }
-  done(res) {
-    let target = res.response ?? res;
-    target.bodyBytes && (target.body = target.bodyBytes, delete target.bodyBytes);
-    $done(res.response ? { response: target } : target);
-  }
-};
-
-var StoreCtx = WebCtx;
-pe(StoreCtx, "clientAdapter", { bodyBytes: "body" });
-
-var LoonCtx = class extends StoreCtx {};
-
-var oc = g(h(), 1), storeKeys = { advertiseInfo: "YouTubeBlock" };
-var app = Ctx.getInstance("YouTube");
-var pc = g(h(), 1);
-
-function readParams() {
-  let raw = typeof $argument < "u" ? $argument : {};
-  if (typeof raw === "string" && raw.trim()) {
-    try { raw = JSON.parse(raw); } catch (err) { raw = {}; }
-  } else if (typeof raw !== "object" || raw === null) raw = {};
-  return { Upload: Boolean(raw.Upload), Shorts: Boolean(raw.Shorts) };
-}
-
-var gc = g(h(), 1);
-
-function newAdCache() {
-  return { whiteNo: [], blackNo: [], whiteEml: [], blackEml: ["inline_injection_entrypoint_layout.eml"], dirty: !1 };
-}
-
-function loadAdCache() {
-  let cached = app.getJSON(storeKeys.advertiseInfo);
-  if (!cached || typeof cached != "object") return newAdCache();
-  return {
-    whiteNo: Array.isArray(cached.whiteNo) ? cached.whiteNo : [],
-    blackNo: Array.isArray(cached.blackNo) ? cached.blackNo : [],
-    whiteEml: Array.isArray(cached.whiteEml) ? cached.whiteEml : [],
-    blackEml: Array.isArray(cached.blackEml) ? cached.blackEml : ["inline_injection_entrypoint_layout.eml"],
-    dirty: !1
-  };
-}
-
-function saveAdCache(cache) {
-  if (!cache.dirty) return;
-  let { whiteNo, blackNo, whiteEml, blackEml } = cache;
-  app.setJSON({ whiteNo, blackNo, whiteEml, blackEml }, storeKeys.advertiseInfo);
-}
-
-function run() {
-  let res = handleRoute({ url: app.request.url, bodyBytes: app.response.bodyBytes, state: { adCache: loadAdCache() }, params: readParams() });
-  if (res == null) return app.exit();
-  res.changed && saveAdCache(res.state.adCache);
-  res.action === "body" && res.bodyBytes ? app.done({ bodyBytes: res.bodyBytes }) : app.exit();
-}
-
-try {
-  !getPlatform() || !app ? $done({}) : run();
-} catch (err) {
-  app ? app.exit() : $done({});
-}
+const PAGEAD_PAT=[112,97,103,101,97,100],PAGEAD_SHIFT=(()=>{const s=new Int32Array(256).fill(PAGEAD_PAT.length+1);for(let i=0;i<PAGEAD_PAT.length;i++)s[PAGEAD_PAT[i]]=PAGEAD_PAT.length-i;return s;})();
+function logModifyError(stage,err){console.log(`[YouTube][修改失败][${stage}] ${err?.message??err}`);}
+function clearAdData(data){if(!data)return;data.adPlacements?.length&&(data.adPlacements.length=0);data.adSlots?.length&&(data.adSlots.length=0);delete data?.playbackTracking?.pageadViewthroughconversion;}
+function unlockPipAndBg(data){if(!data)return;const status=data.playabilityStatus||(data.playabilityStatus={});status.pictureInPictureRender=me.create({pictureInPictureAbility:{active:!0,f4:0,f6:0,f8:1}});status.backgroundPlayerRender=ge.create({backgroundAbility:{active:!0}});}
+function walkByKey(root,keyName,onMatch){const stack=root!=null&&typeof root=="object"?[root]:[];while(stack.length){const node=stack.pop();for(const k of Object.keys(node)){if(k===keyName)onMatch(node);const v=node[k];v!=null&&typeof v=="object"&&stack.push(v);}}}
+function findFirstByKey(root,keyName,onMatch){const stack=root!=null&&typeof root=="object"?[root]:[];while(stack.length){const node=stack.pop();for(const k of Object.keys(node)){if(k===keyName&&onMatch(node))return;const v=node[k];v!=null&&typeof v=="object"&&stack.push(v);}}}
+function cleanPlayer(data){clearAdData(data);unlockPipAndBg(data);}
+function hasPagead(bytes){if(!bytes||bytes.length<1e3)return!1;const len=bytes.length,pLen=PAGEAD_PAT.length;for(let idx=0;idx<=len-pLen;idx+=PAGEAD_SHIFT[bytes[idx+pLen]]||(pLen+1)){if(bytes[idx]===PAGEAD_PAT[0]&&bytes[idx+1]===PAGEAD_PAT[1]&&bytes[idx+2]===PAGEAD_PAT[2]&&bytes[idx+3]===PAGEAD_PAT[3]&&bytes[idx+4]===PAGEAD_PAT[4]&&bytes[idx+5]===PAGEAD_PAT[5])return!0;}return!1;}
+function hasVideoAd(content){return content?d.list(content)?.some(item=>hasPagead(item.data))??!1:!1;}
+function checkAdByNo(item,cache){const no=item.no;if(cache.whiteNo.has(no))return!1;if(cache.blackNo.has(no))return!0;const isAd=hasPagead(item.data);(isAd?cache.blackNo:cache.whiteNo).add(no);cache.dirty=!0;return isAd;}
+function checkAdByRender(item,cache){let isAd=!1;findFirstByKey(item,"renderInfo",node=>{const eml=node.renderInfo?.layoutRender?.eml?.split("|")?.[0]??"";if(cache.whiteEml.has(eml))isAd=!1;else if(cache.blackEml.has(eml)||/shorts(?!_pivot_item)/.test(eml))isAd=!0;else{const vidContent=node?.videoInfo?.videoContext?.videoContent;if(vidContent){isAd=hasVideoAd(vidContent);(isAd?cache.blackEml:cache.whiteEml).add(eml);cache.dirty=!0;}}return!0;});return isAd;}
+function isAdItem(item,cache){const first=d.list(item)[0];return first?checkAdByNo(first,cache):checkAdByRender(item,cache);}
+function filterRichItems(root,cache){let changed=!1;walkByKey(root,"richItemContents",node=>{const list=node.richItemContents;if(!Array.isArray(list))return;for(let i=list.length-1;i>=0;i--)isAdItem(list[i],cache)&&(list.splice(i,1),changed=!0);});return changed;}
+function onFeed(msg,{state}){return{bodyChanged:filterRichItems(msg,state.adCache),stateChanged:state.adCache.dirty};}
+function onPlayer(msg){cleanPlayer(msg);return{bodyChanged:!0,stateChanged:!1};}
+function filterAdReels(msg){let changed=!1;const len=msg.entries?.length??0;for(let i=len-1;i>=0;i--)msg.entries[i].command?.reelWatchEndpoint?.adClientParams?.isAd&&(msg.entries.splice(i,1),changed=!0);return{bodyChanged:changed,stateChanged:!1};}
+function filterGuide(msg,{params}){const hidden=new Set(["SPunlimited"]);params.Upload===!0&&hidden.add("FEuploads");params.Shorts===!0&&hidden.add("FEshorts");let changed=!1;walkByKey(msg,"rendererItems",node=>{for(let i=node.rendererItems.length-1;i>=0;i--){const browseId=node.rendererItems[i]?.iconRender?.browseId??node.rendererItems[i]?.labelRender?.browseId;browseId&&hidden.has(browseId)&&(node.rendererItems.splice(i,1),changed=!0);}});return{bodyChanged:changed,stateChanged:!1};}
+function injectSettings(msg){walkByKey(msg.settingItems,"categoryId",item=>{if(item.categoryId===10135&&!item.subSettings.some(s=>s?.settingBooleanRenderer?.enableServiceEndpoint?.setClientSettingEndpoint?.settingData?.clientSettingEnum?.item===151)){item.subSettings.push(Re.create({settingBooleanRenderer:{itemId:0,enableServiceEndpoint:{setClientSettingEndpoint:{settingData:{clientSettingEnum:{item:151},boolValue:!0}}},disableServiceEndpoint:{setClientSettingEndpoint:{settingData:{clientSettingEnum:{item:151},boolValue:!1}}}}}));}});if(!msg.settingItems.some(s=>s?.backgroundPlayBackSettingRenderer)){msg.settingItems.push(_.create({backgroundPlayBackSettingRenderer:{backgroundPlayback:!0,download:!0,downloadQualitySelection:!0,smartDownload:!0,icon:{iconType:1093}}}));}return{bodyChanged:!0,stateChanged:!1};}
+function onWatch(msg,{state}){for(const item of msg.contents){item.player&&cleanPlayer(item.player);item.next&&filterRichItems(item.next,state.adCache);}return{bodyChanged:msg.contents.length>0,stateChanged:state.adCache.dirty};}
+var routes=[{path:"browse",msgType:qr,handler:onFeed},{path:"next",msgType:re,handler:onFeed},{path:"player",msgType:oe,handler:onPlayer},{path:"search",msgType:Yr,handler:onFeed},{path:"reel_watch_sequence",msgType:zr,handler:filterAdReels},{path:"guide",msgType:Zr,handler:filterGuide},{path:"get_setting",msgType:Qr,handler:injectSettings},{path:"get_watch",msgType:ei,handler:onWatch}];
+function toBytes(raw){if(!raw)return null;if(raw instanceof Uint8Array)return raw;if(ArrayBuffer.isView(raw))return new Uint8Array(raw.buffer,raw.byteOffset,raw.byteLength);if(raw instanceof ArrayBuffer)return new Uint8Array(raw);return null;}
+function handleRoute(ctx){const route=routes.find(item=>ctx.url?.includes(item.path));if(!route)return null;const bytes=toBytes(ctx.bodyBytes);if(!bytes)return{action:"exit",state:ctx.state,changed:!1};let msg,out;try{msg=route.msgType.fromBinary(bytes);out=route.handler(msg,{params:ctx.params,state:ctx.state});}catch(err){logModifyError(route.path,err);return{action:"exit",state:ctx.state,changed:!1};}let bodyBytes;if(out.bodyChanged){try{bodyBytes=route.msgType.toBinary(msg);}catch(err){logModifyError(`${route.path}:encode`,err);return{action:"exit",state:ctx.state,changed:!1};}}return{action:out.bodyChanged?"body":"exit",bodyBytes,state:ctx.state,changed:out.stateChanged};}
+function getPlatform(){if(typeof $loon<"u")return"Loon";if((typeof $environment<"u"&&$environment&&($environment["egern-version"]!==void 0||$environment["egern-build"]!==void 0))||typeof globalThis.__egern_ctx__!="undefined"||typeof $persistentStore<"u")return"Egern";return null;}
+var BaseCtx=class{name;className;request;response;constructor(name,cls){this.name=name??(typeof $script!="undefined"&&$script?.name?$script.name:"");this.className=cls??"";this.init();}static getInstance(name,cls){const plat=getPlatform();if(!plat||!BaseCtx.classNames[plat])return null;return BaseCtx.instances[plat]||(BaseCtx.instances[plat]=BaseCtx.classNames[plat](name,plat,cls)),BaseCtx.instances[plat];}createProxy(target){return!target||typeof target!="object"?target:new Proxy(target,{get:(t,p,r)=>this.getFn(t,p,r),set:(t,p,v,r)=>this.setFn(t,p,v,r)});}getFn(target,prop,recv){return Reflect.get(target,BaseCtx.clientAdapter[prop]||prop,recv);}setFn(target,prop,val,recv){return Reflect.set(target,BaseCtx.clientAdapter[prop]||prop,val,recv);}getJSON(key,def={}){const raw=this.getVal(key);if(raw===void 0||raw===null||raw==="")return def;if(typeof raw=="object")return raw;try{return JSON.parse(raw)}catch{return def}}setJSON(val,key){return this.setVal(JSON.stringify(val,null,2),key);}exit(){typeof $done=="function"&&$done({});}},Ctx=BaseCtx;
+pe(Ctx,"instances",{});pe(Ctx,"clientAdapter",{});pe(Ctx,"classNames",{Egern:(name,plat,cls)=>new StoreCtx(name,plat,cls),Loon:(name,plat,cls)=>new LoonCtx(name,plat,cls)});
+var WebCtx=class extends Ctx{init(){try{this.request=this.createProxy(typeof $request!="undefined"?$request:{});}catch{this.request={}}try{this.response=this.createProxy(typeof $response!="undefined"?$response:{});}catch{this.response={}}}getVal(key){return typeof $persistentStore!="undefined"&&typeof $persistentStore.read=="function"?(key!==void 0?$persistentStore.read(key):$persistentStore.read()):void 0;}setVal(val,key){if(typeof $persistentStore=="undefined"||typeof $persistentStore.write!="function")return!1;const str=typeof val=="string"?val:JSON.stringify(val,null,2);return key!==void 0?$persistentStore.write(str,key):$persistentStore.write(str);}done(res){if(typeof $done!="function")return;let target=res?.response??res??{};if(target.bodyBytes!==void 0){target={...target,body:target.bodyBytes};delete target.bodyBytes;}$done(res?.response?{response:target}:target);}},StoreCtx=WebCtx;
+pe(StoreCtx,"clientAdapter",{bodyBytes:"body"});
+var LoonCtx=class extends StoreCtx{};
+var storeKeys={advertiseInfo:"YouTubeBlock"},app=Ctx.getInstance("YouTube");
+function readParams(){let raw=typeof $argument!="undefined"?$argument:{};if(typeof raw=="string"&&raw.trim()){try{raw=JSON.parse(raw)}catch{raw={}}}else if(typeof raw!="object"||raw===null)raw={};return{Upload:Boolean(raw.Upload),Shorts:Boolean(raw.Shorts)};}
+function newAdCache(){return{whiteNo:new Set(),blackNo:new Set(),whiteEml:new Set(),blackEml:new Set(["inline_injection_entrypoint_layout.eml"]),dirty:!1};}
+function loadAdCache(){const cached=app.getJSON(storeKeys.advertiseInfo);if(!cached||typeof cached!="object")return newAdCache();return{whiteNo:new Set(Array.isArray(cached.whiteNo)?cached.whiteNo:[]),blackNo:new Set(Array.isArray(cached.blackNo)?cached.blackNo:[]),whiteEml:new Set(Array.isArray(cached.whiteEml)?cached.whiteEml:[]),blackEml:new Set(Array.isArray(cached.blackEml)?cached.blackEml:["inline_injection_entrypoint_layout.eml"]),dirty:!1};}
+function saveAdCache(cache){if(!cache.dirty)return;const payload={whiteNo:[...cache.whiteNo],blackNo:[...cache.blackNo],whiteEml:[...cache.whiteEml],blackEml:[...cache.blackEml]};try{app.setJSON(payload,storeKeys.advertiseInfo);cache.dirty=!1;}catch(err){logModifyError("cache",err);}}
+function run(){const adCache=loadAdCache(),res=handleRoute({url:app.request?.url,bodyBytes:app.response?.bodyBytes,state:{adCache},params:readParams()});if(res==null)return app.exit();res.changed&&saveAdCache(adCache);res.action==="body"&&res.bodyBytes?app.done({bodyBytes:res.bodyBytes}):app.exit();}
+try{!getPlatform()||!app?(typeof $done=="function"&&$done({})):run()}catch(err){logModifyError("runtime",err);app?app.exit():(typeof $done=="function"&&$done({}));}
 })();
