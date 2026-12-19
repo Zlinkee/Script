@@ -7,8 +7,8 @@ var sort = "";
 var flag = false;
 var ua   = false;
 var note = false;
+var tidy = false;
 
-// 参数解析
 function param() {
     var args = $argument;
     if (!args) return;
@@ -20,8 +20,9 @@ function param() {
     note = args.note === true || args.note === "true";
     ua   = args.ua === true || args.ua === "true";
     flag = args.flag === true || args.flag === "true";
+    tidy = args.tidy === true || args.tidy === "true";
 }
-// 替换UA请求
+
 function request(cb) {
     var raw = String($resource || "");
     if (ua && mode === 1 && $resourceUrl) {
@@ -42,7 +43,7 @@ function request(cb) {
         cb(raw, false);
     }
 }
-// base64解码
+
 function base64(content) {
     if (!content) return "";
     var str = String(content).replace(/^\uFEFF/, "").trim();
@@ -66,6 +67,7 @@ function base64(content) {
         return str;
     }
 }
+
 function decodeName(s) {
     if (!s) return "";
     try {
@@ -74,6 +76,7 @@ function decodeName(s) {
         return s.trim();
     }
 }
+
 function parseShareLines(decodedText) {
     var list = [];
     if (!decodedText) return list;
@@ -121,6 +124,7 @@ function parseShareLines(decodedText) {
     }
     return list;
 }
+
 function parsePlainLines(decodedText) {
     var list = [];
     if (!decodedText) return list;
@@ -148,7 +152,161 @@ function parsePlainLines(decodedText) {
     }
     return list;
 }
-// 节点筛选改名排序
+
+var FLAG_SEQ_RE = /(?:\uD83C[\uDDE6-\uDDFF]){2}/g;
+var INVALID_NODE_TOKENS = ["官网", "流量", "到期", "有效", "地址"];
+var TW_CODE_RE = /(^|[^a-zA-Z])tw([^a-zA-Z]|$)/i;
+
+function hasFlagSeq(text) {
+    return /(?:\uD83C[\uDDE6-\uDDFF]){2}/.test(String(text || ""));
+}
+
+function extractFlags(text) {
+    var matches = String(text || "").match(/(?:\uD83C[\uDDE6-\uDDFF]){2}/g);
+    return matches ? matches.join("") : "";
+}
+
+function isInvalidNodeName(text) {
+    var s = String(text || "");
+    if (!s) return false;
+    for (var i = 0; i < INVALID_NODE_TOKENS.length; i++) {
+        if (s.indexOf(INVALID_NODE_TOKENS[i]) > -1) return true;
+    }
+    return false;
+}
+
+function isTaiwanNodeName(text) {
+    var s = String(text || "");
+    if (!s) return false;
+    return s.indexOf("台湾") > -1 || TW_CODE_RE.test(s);
+}
+
+function replaceTaiwanFlag(text) {
+    var s = String(text || "");
+    if (!isTaiwanNodeName(s) || !hasFlagSeq(s)) return s;
+    return s.replace(/(?:\uD83C[\uDDE6-\uDDFF]){2}/g, "🇨🇳");
+}
+
+function syncEntryName(entry, nextName) {
+    entry.rawName = nextName;
+    if (entry.kind === "share") {
+        var enc = encodeURIComponent(nextName);
+        if (entry.hasHash) {
+            entry.line = entry.line.slice(0, entry.hashIndex + 1) + enc;
+        } else {
+            entry.line = entry.line + "#" + enc;
+            entry.hasHash = true;
+            entry.hashIndex = entry.line.lastIndexOf("#");
+        }
+    }
+}
+
+function sanitizeEntries(entries) {
+    if (!entries || !entries.length) return [];
+
+    var filtered = [];
+    for (var i = 0; i < entries.length; i++) {
+        var item = entries[i];
+        var rawN = String(item.rawName || "").trim();
+
+        if (isInvalidNodeName(rawN)) {
+            continue;
+        }
+
+        if (rawN) {
+            var fixedName = replaceTaiwanFlag(rawN);
+            if (fixedName !== rawN) {
+                syncEntryName(item, fixedName);
+            }
+        }
+
+        filtered.push(item);
+    }
+    return filtered;
+}
+
+var REGION_DEFS = [
+    { key: "JP", label: "日本", tokens: ["日本", "JP"] },
+    { key: "HK", label: "香港", tokens: ["香港", "HK"] },
+    { key: "TW", label: "台湾", tokens: ["台湾", "TW"] },
+    { key: "KR", label: "韩国", tokens: ["韩国", "KR"] },
+    { key: "SG", label: "新加坡", tokens: ["新加坡", "SG"] },
+    { key: "US", label: "美国", tokens: ["美国", "US"] },
+    { key: "UK", label: "英国", tokens: ["英国", "UK"] },
+    { key: "DE", label: "德国", tokens: ["德国", "DE"] },
+    { key: "FR", label: "法国", tokens: ["法国", "FR"] }
+];
+
+function detectRegion(rawTitle) {
+    var text = String(rawTitle || "");
+    if (!text) return null;
+
+    var lower = text.toLowerCase();
+    for (var i = 0; i < REGION_DEFS.length; i++) {
+        var def = REGION_DEFS[i];
+        for (var k = 0; k < def.tokens.length; k++) {
+            var tok = def.tokens[k];
+            if (/[^\x00-\x7f]/.test(tok)) {
+                if (text.indexOf(tok) > -1) return def;
+            } else {
+                var codeRe = new RegExp("(^|[^a-zA-Z])" + tok + "([^a-zA-Z]|$)", "i");
+                if (codeRe.test(lower)) return def;
+            }
+        }
+    }
+    return null;
+}
+
+function padNum(n, width) {
+    var s = String(n);
+    while (s.length < width) s = "0" + s;
+    return s;
+}
+
+function tidyEntries(entries) {
+    if (!tidy || !entries || !entries.length) return entries;
+
+    var groups = {};
+    var groupOrder = [];
+    var others = [];
+
+    for (var i = 0; i < entries.length; i++) {
+        var item = entries[i];
+        var def = detectRegion(item.rawName);
+        if (!def) {
+            others.push(item);
+            continue;
+        }
+        if (!groups[def.key]) {
+            groups[def.key] = { def: def, items: [] };
+            groupOrder.push(def.key);
+        }
+        groups[def.key].items.push(item);
+    }
+
+    var ordered = [];
+
+    for (var g = 0; g < groupOrder.length; g++) {
+        var grp = groups[groupOrder[g]];
+        var width = Math.max(2, String(grp.items.length).length);
+
+        for (var idx = 0; idx < grp.items.length; idx++) {
+            var entry = grp.items[idx];
+            var origFlags = extractFlags(entry.rawName);
+            var baseName = grp.def.label + padNum(idx + 1, width);
+            var newName = origFlags ? origFlags + " " + baseName : baseName;
+            syncEntryName(entry, newName);
+            ordered.push(entry);
+        }
+    }
+
+    for (var o = 0; o < others.length; o++) {
+        ordered.push(others[o]);
+    }
+
+    return ordered;
+}
+
 function rename(entries) {
     if (!entries.length) return "";
 
@@ -173,9 +331,11 @@ function rename(entries) {
             }
         }
     }
+
     function removeFlags(t) {
-        return t.replace(/(?:\uD83C[\uDDE6-\uDDFF]){2}/g, "");
+        return t.replace(FLAG_SEQ_RE, "");
     }
+
     function editTitle(rawTitle) {
         var t = String(rawTitle || "").trim();
         if (!t) return "";
@@ -191,6 +351,12 @@ function rename(entries) {
 
         return t.replace(/\s{2,}/g, " ").trim();
     }
+
+    function entryHashIndex(line) {
+        var idx = line.lastIndexOf("#");
+        return idx > -1 ? idx + 1 : line.length;
+    }
+
     var total = entries.length;
     var results = [];
     var matchedKeep = 0;
@@ -226,11 +392,12 @@ function rename(entries) {
             results.push({
                 title: nextShare,
                 line: item.hasHash
-                    ? item.line.slice(0, item.hashIndex + 1) + enc
+                    ? item.line.slice(0, entryHashIndex(item.line)) + enc
                     : item.line + "#" + enc
             });
         }
     }
+
     if (sort && results.length > 1) {
         var orderKeys = sort.split(">").map(function (k) {
             return k.trim();
@@ -258,24 +425,23 @@ function rename(entries) {
             });
         }
     }
+
     if (note && (keep || drop)) {
-        var kept = dropRe && !keepRe
-            ? total - matchedDrop
-            : (keepRe && !dropRe ? matchedKeep : results.length);
-        var excluded = total - kept;
-        
+        var kept = results.length;
+        var excluded = Math.max(0, total - kept);
+
         $notification.post(
             "解析器",
             "",
             "保留 " + kept + "个节点 ➟ 排除 " + excluded + "个节点"
         );
     }
+
     return results.map(function (entry) {
         return entry.line;
     }).join("\n");
 }
 
-// 主入口
 (function main() {
     param();
     request(function (contentText, fetchedByUa) {
@@ -285,7 +451,7 @@ function rename(entries) {
             return;
         }
         var list = fetchedByUa ? parseShareLines(dec) : parsePlainLines(dec);
-        
+
         if (note && fetchedByUa) {
             $notification.post(
                 "解析器",
@@ -293,6 +459,10 @@ function rename(entries) {
                 "已启用替换UA请求拉取订阅共计 " + list.length + " 个节点"
             );
         }
+
+        list = sanitizeEntries(list);
+        list = tidyEntries(list);
+
         $done(rename(list));
     });
 })();
