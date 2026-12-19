@@ -294,7 +294,7 @@ function tidyEntries(entries) {
             var entry = grp.items[idx];
             var origFlags = extractFlags(entry.rawName);
             var baseName = grp.def.label + padNum(idx + 1, width);
-            var newName = origFlags ? origFlags + " " + baseName : baseName;
+            var newName = origFlags ? origFlags + baseName : baseName;
             syncEntryName(entry, newName);
             ordered.push(entry);
         }
